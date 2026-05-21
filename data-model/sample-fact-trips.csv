@@ -1,0 +1,11 @@
+business_date,city_id,city_name,sales_amt,distance_kms,passenger_rating,driver_rating,passenger_category,Segment_Type
+2025-08-15,UP32,Lucknow,485.50,12.4,8,9,repeated,Typical
+2025-08-15,GJ05,Surat,1240.00,38.7,9,9,new,Whale
+2025-08-22,RJ14,Jaipur,320.75,7.2,7,8,repeated,Typical
+2025-09-03,KL07,Kochi,890.25,22.1,6,9,repeated,Typical
+2025-09-12,CH01,Chandigarh,560.00,14.8,8,8,new,Typical
+2025-09-28,MP09,Indore,275.50,5.9,9,7,repeated,Typical
+2025-10-05,AP31,Visakhapatnam,1650.00,52.3,8,10,new,Whale
+2025-10-19,GJ02,Vadodara,420.00,10.5,5,7,new,Typical
+2025-11-08,TN38,Coimbatore,725.50,18.6,9,9,repeated,Typical
+2025-12-14,KA09,Mysore,1980.00,67.4,10,9,repeated,Whale
