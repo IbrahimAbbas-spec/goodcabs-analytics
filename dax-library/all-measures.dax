@@ -1,0 +1,917 @@
+// ════════════════════════════════════════════════════════════════
+// GOODCABS · DAX MEASURE LIBRARY
+// ════════════════════════════════════════════════════════════════
+// 55+ measures organized into 11 display folders.
+// Scripted from the .pbix model using Tabular Editor 2.
+//
+// Folder structure:
+//   01 · Sales              · Revenue + MoM trajectory
+//   02 · Risk               · At-risk trips, concentration
+//   03 · Quality/Sentiment  · Passenger vs driver rating gap
+//   04 · Pricing            · Per-km, per-trip economics
+//   05 · Loyalty            · New vs repeated passengers
+//   06 · Whale Segment      · Long-distance high-value trips
+//   07 · Tactical Helpers   · City-level rankings, scoping
+//   08 · QoQ & Context      · Quarter-over-quarter framing
+//   09 · Color Rules        · Hex returners for conditional formatting
+//   10 · Sublines           · Formatted card sub-line text
+//   11 · System             · Refresh timestamp, metadata
+//
+// Conventions:
+//   ▲ = good direction · ▼ = bad direction · ● = neutral
+//   Risk metrics are inverted (▲ = risk down).
+// ════════════════════════════════════════════════════════════════
+// ════════════════════════════════════════════════════════════════
+// GOODCABS · DAX MEASURE LIBRARY
+// ════════════════════════════════════════════════════════════════
+// 69 measures across 11 display folders.
+// Scripted from the .pbix model using Tabular Editor.
+// ════════════════════════════════════════════════════════════════
+
+
+// ─────────────────────────────────────────────────────
+// 01 · SALES
+// ─────────────────────────────────────────────────────
+
+Prior Month Sales =
+
+// Purpose: Total Sales from the immediately preceding month
+// Used by:  MoM helpers, contextual labels
+// Returns:  Dollar amount
+CALCULATE ( [Total Sales], PREVIOUSMONTH ( 'Dim_Date'[Date] ) )
+
+Sales 3-Month Trajectory =
+
+// Purpose: Count of months (0-3) in the trailing 3-month window where Total Sales was up vs prior
+// Used by:  Strategic Card 1 subline
+// Returns:  Integer 0, 1, 2, or 3
+VAR _LastDate = CALCULATE ( MAX ( 'Dim_Date'[Date] ), ALLSELECTED ( 'Dim_Date' ) )
+VAR _M0 = CALCULATE ( [Total Sales], DATESBETWEEN ( 'Dim_Date'[Date], EOMONTH ( _LastDate, -1 ) + 1, EOMONTH ( _LastDate,  0 ) ) )
+VAR _M1 = CALCULATE ( [Total Sales], DATESBETWEEN ( 'Dim_Date'[Date], EOMONTH ( _LastDate, -2 ) + 1, EOMONTH ( _LastDate, -1 ) ) )
+VAR _M2 = CALCULATE ( [Total Sales], DATESBETWEEN ( 'Dim_Date'[Date], EOMONTH ( _LastDate, -3 ) + 1, EOMONTH ( _LastDate, -2 ) ) )
+VAR _M3 = CALCULATE ( [Total Sales], DATESBETWEEN ( 'Dim_Date'[Date], EOMONTH ( _LastDate, -4 ) + 1, EOMONTH ( _LastDate, -3 ) ) )
+VAR _P0 = IF ( NOT ISBLANK ( _M1 ) && _M0 > _M1, 1, 0 )
+VAR _P1 = IF ( NOT ISBLANK ( _M2 ) && _M1 > _M2, 1, 0 )
+VAR _P2 = IF ( NOT ISBLANK ( _M3 ) && _M2 > _M3, 1, 0 )
+RETURN _P0 + _P1 + _P2
+
+Sales MoM % =
+
+// Purpose: Month-over-month percentage change in Total Sales
+// Used by:  Strategic V1 (dual-line up/down), Sales sub-lines
+// Returns:  Percentage (e.g. 0.096 for +9.6%)
+VAR _Curr = [Total Sales]
+VAR _Prev = CALCULATE ( [Total Sales], PREVIOUSMONTH ( 'Dim_Date'[Date] ) )
+RETURN
+    IF ( ISBLANK ( _Prev ) || _Prev = 0, BLANK (), DIVIDE ( _Curr - _Prev, _Prev ) )
+
+Sales MoM % Down =
+
+// Purpose: MoM% only when decreasing — for the orange "down" series on V1
+// Used by:  Strategic V1 line series
+// Returns:  Percentage or BLANK
+IF ( [Sales MoM %] < 0, [Sales MoM %], BLANK () )
+
+Sales MoM % Up =
+
+// Purpose: MoM% only when increasing — for the blue "up" series on V1
+// Used by:  Strategic V1 line series
+// Returns:  Percentage or BLANK
+IF ( [Sales MoM %] >= 0, [Sales MoM %], BLANK () )
+
+Sales MoM Δ =
+
+// Purpose: Absolute dollar delta of Total Sales month-over-month
+// Used by:  Worst City Δ, Worst City Name, tactical-context calculations
+// Returns:  Dollar amount or BLANK
+VAR _Prev = CALCULATE ( [Total Sales], PREVIOUSMONTH ( 'Dim_Date'[Date] ) )
+RETURN
+    IF ( ISBLANK ( _Prev ), BLANK (), [Total Sales] - _Prev )
+
+Total Sales =
+
+// Purpose: Sum of trip revenue from fact_trips
+// Used by:  Strategic Card 1, all sales visuals, MoM/QoQ measures
+// Returns:  Dollar amount
+SUM ( 'fact_trips'[sales_amt] )
+
+
+// ─────────────────────────────────────────────────────
+// 02 · RISK
+// ─────────────────────────────────────────────────────
+
+At-Risk Trips =
+
+// Purpose: Count of trips with passenger_rating <= 6 (the at-risk threshold)
+// Used by:  Quality Card Q1, Risk %, Revenue at Risk
+// Returns:  Trip count integer
+CALCULATE (
+    COUNTROWS ( 'fact_trips' ),
+    FILTER (
+        'fact_trips',
+        NOT ISBLANK ( 'fact_trips'[passenger_rating] )
+            && 'fact_trips'[passenger_rating] <= 6
+    )
+)
+
+At-Risk Trips MoM Δ =
+
+// Purpose: Month-over-month change in At-Risk Trips count
+// Used by:  Quality Card Q1 subline
+// Returns:  Trip-count delta or BLANK
+VAR _Prior = CALCULATE ( [At-Risk Trips], PREVIOUSMONTH ( 'Dim_Date'[Date] ) )
+RETURN
+    IF ( ISBLANK ( _Prior ), BLANK (), [At-Risk Trips] - _Prior )
+
+Cities in Red Zone =
+
+// Purpose: Count of cities whose Revenue-at-Risk ratio exceeds 25% — intervention candidates
+// Used by:  Quality Card Q4
+// Returns:  City count
+COUNTROWS (
+    FILTER (
+        VALUES ( 'fact_trips'[city_name] ),
+        DIVIDE (
+            CALCULATE ( [Revenue at Risk] ),
+            CALCULATE ( [Total Sales] )
+        ) > 0.25
+    )
+)
+
+Revenue at Risk =
+
+// Purpose: Sum of sales_amt from trips with passenger_rating <= 6
+// Used by:  Quality Card Q2, Card 3 subline, Risk % concentration
+// Returns:  Dollar amount
+CALCULATE (
+    [Total Sales],
+    FILTER (
+        'fact_trips',
+        NOT ISBLANK ( 'fact_trips'[passenger_rating] )
+            && 'fact_trips'[passenger_rating] <= 6
+    )
+)
+
+Revenue at Risk MoM % =
+
+// Purpose: MoM percentage change of Revenue at Risk
+// Used by:  Quality Card Q2 subline
+// Returns:  Percentage or BLANK
+VAR _Curr  = [Revenue at Risk]
+VAR _Prior = CALCULATE ( [Revenue at Risk], PREVIOUSMONTH ( 'Dim_Date'[Date] ) )
+RETURN
+    IF ( ISBLANK ( _Prior ), BLANK (), DIVIDE ( _Curr - _Prior, _Prior ) )
+
+Risk % =
+
+// Purpose: Share of rated trips that fall below the at-risk rating threshold
+// Used by:  Quality Card Q5, Color: Strategic Risk, V1 Quality Title
+// Returns:  Percentage (0.0 to 1.0)
+DIVIDE (
+    [At-Risk Trips],
+    CALCULATE (
+        COUNTROWS ( 'fact_trips' ),
+        NOT ISBLANK ( 'fact_trips'[passenger_rating] )
+    )
+)
+
+Risk % — Other Cities =
+
+// Purpose: Risk % for all cities except the 2 worst — the "healthy network" reference line
+// Used by:  Quality V1 (blue/healthy reference line)
+// Returns:  Percentage
+VAR _CityRanking =
+    ADDCOLUMNS (
+        ALL ( 'fact_trips'[city_name] ),
+        "@Risk", CALCULATE ( [Risk %], ALLSELECTED ( 'Dim_Date' ) )
+    )
+VAR _Top2Names =
+    SELECTCOLUMNS (
+        TOPN ( 2, _CityRanking, [@Risk], DESC, 'fact_trips'[city_name], ASC ),
+        "city_name", 'fact_trips'[city_name]
+    )
+VAR _AllNames   = SELECTCOLUMNS ( ALL ( 'fact_trips'[city_name] ), "city_name", 'fact_trips'[city_name] )
+VAR _OtherNames = EXCEPT ( _AllNames, _Top2Names )
+RETURN
+    CALCULATE ( [Risk %], TREATAS ( _OtherNames, 'fact_trips'[city_name] ) )
+
+Risk % — Top 2 Risk Cities =
+
+// Purpose: Risk % filtered to the 2 cities with highest risk (dynamic — whichever 2)
+// Used by:  Quality V1 (red line)
+// Returns:  Percentage
+VAR _CityRanking =
+    ADDCOLUMNS (
+        ALL ( 'fact_trips'[city_name] ),
+        "@Risk", CALCULATE ( [Risk %], ALLSELECTED ( 'Dim_Date' ) )
+    )
+VAR _Top2Names =
+    SELECTCOLUMNS (
+        TOPN ( 2, _CityRanking, [@Risk], DESC, 'fact_trips'[city_name], ASC ),
+        "city_name", 'fact_trips'[city_name]
+    )
+RETURN
+    CALCULATE ( [Risk %], TREATAS ( _Top2Names, 'fact_trips'[city_name] ) )
+
+Risk % 3-Month Direction =
+
+// Purpose: Count of months (0-3) in trailing 3-month window where Risk % improved (decreased)
+// Used by:  Quality Card Q5 subline
+// Returns:  Integer 0–3
+VAR _LastDate = CALCULATE ( MAX ( 'Dim_Date'[Date] ), ALLSELECTED ( 'Dim_Date' ) )
+VAR _R0 = CALCULATE ( [Risk %], DATESBETWEEN ( 'Dim_Date'[Date], EOMONTH ( _LastDate, -1 ) + 1, EOMONTH ( _LastDate,  0 ) ) )
+VAR _R1 = CALCULATE ( [Risk %], DATESBETWEEN ( 'Dim_Date'[Date], EOMONTH ( _LastDate, -2 ) + 1, EOMONTH ( _LastDate, -1 ) ) )
+VAR _R2 = CALCULATE ( [Risk %], DATESBETWEEN ( 'Dim_Date'[Date], EOMONTH ( _LastDate, -3 ) + 1, EOMONTH ( _LastDate, -2 ) ) )
+VAR _R3 = CALCULATE ( [Risk %], DATESBETWEEN ( 'Dim_Date'[Date], EOMONTH ( _LastDate, -4 ) + 1, EOMONTH ( _LastDate, -3 ) ) )
+VAR _D0 = IF ( NOT ISBLANK ( _R1 ) && _R0 < _R1, 1, 0 )
+VAR _D1 = IF ( NOT ISBLANK ( _R2 ) && _R1 < _R2, 1, 0 )
+VAR _D2 = IF ( NOT ISBLANK ( _R3 ) && _R2 < _R3, 1, 0 )
+RETURN _D0 + _D1 + _D2
+
+Risk % Down =
+
+// Purpose: Risk % only when improving MoM — for blue "down" line in V1 Quality
+// Used by:  Quality V1 line series
+// Returns:  Percentage or BLANK
+VAR _Curr  = [Risk %]
+VAR _Prior = CALCULATE ( [Risk %], PREVIOUSMONTH ( 'Dim_Date'[Date] ) )
+RETURN
+    IF ( NOT ISBLANK ( _Prior ) && _Curr <= _Prior, _Curr, BLANK () )
+
+Risk % ex Lucknow Surat =
+
+// Purpose: Network Risk % excluding the 2 known-bad cities — diagnoses whether risk is concentrated
+// Used by:  Strategic narrative, QoQ Context Strip
+// Returns:  Percentage
+CALCULATE (
+    DIVIDE ( [Revenue at Risk], [Total Sales] ),
+    NOT ( 'fact_trips'[city_name] IN { "Lucknow", "Surat" } )
+)
+
+Risk % Up =
+
+// Purpose: Risk % only when worsening MoM — for orange "up" line in V1 Quality
+// Used by:  Quality V1 line series
+// Returns:  Percentage or BLANK
+VAR _Curr  = [Risk %]
+VAR _Prior = CALCULATE ( [Risk %], PREVIOUSMONTH ( 'Dim_Date'[Date] ) )
+RETURN
+    IF ( NOT ISBLANK ( _Prior ) && _Curr > _Prior, _Curr, BLANK () )
+
+
+// ─────────────────────────────────────────────────────
+// 03 · QUALITY / SENTIMENT
+// ─────────────────────────────────────────────────────
+
+Decision Sentiment Gap =
+
+// Purpose: Average passenger rating minus average driver rating — positive = passengers happier than drivers
+// Used by:  Quality Card Q3
+// Returns:  Rating-point delta (e.g. 0.4)
+[Safe Avg Passenger Rating] - [Safe Avg Driver Rating]
+
+Rating Data Completeness % =
+
+// Purpose: Share of trips where BOTH passenger_rating and driver_rating are populated
+// Used by:  Quality data-quality monitor
+// Returns:  Percentage (0.0 to 1.0)
+VAR TotalTrips = COUNTROWS ( 'fact_trips' )
+VAR RatedTrips =
+    CALCULATE (
+        COUNTROWS ( 'fact_trips' ),
+        NOT ISBLANK ( 'fact_trips'[passenger_rating] )
+            && NOT ISBLANK ( 'fact_trips'[driver_rating] )
+    )
+RETURN
+    DIVIDE ( RatedTrips, TotalTrips, 0 )
+
+Safe Avg Driver Rating =
+
+// Purpose: Average driver_rating, ignoring blank ratings
+// Used by:  Quality Card Q3 subline, Decision Sentiment Gap
+// Returns:  Average rating (1-10)
+CALCULATE (
+    AVERAGE ( 'fact_trips'[driver_rating] ),
+    KEEPFILTERS ( NOT ISBLANK ( 'fact_trips'[driver_rating] ) )
+)
+
+Safe Avg Passenger Rating =
+
+// Purpose: Average passenger_rating, ignoring blank ratings
+// Used by:  Quality Card Q3 subline, Decision Sentiment Gap
+// Returns:  Average rating (1-10)
+CALCULATE (
+    AVERAGE ( 'fact_trips'[passenger_rating] ),
+    KEEPFILTERS ( NOT ISBLANK ( 'fact_trips'[passenger_rating] ) )
+)
+
+Sentiment Gap Trips =
+
+// Purpose: Count of trips where driver_rating - passenger_rating >= 3 (large sentiment mismatch)
+// Used by:  Quality diagnostic visuals
+// Returns:  Trip count
+CALCULATE (
+    COUNTROWS ( 'fact_trips' ),
+    FILTER (
+        'fact_trips',
+        NOT ISBLANK ( 'fact_trips'[passenger_rating] )
+            && NOT ISBLANK ( 'fact_trips'[driver_rating] )
+            && ( 'fact_trips'[driver_rating] - 'fact_trips'[passenger_rating] ) >= 3
+    )
+)
+
+Sentiment Gap Trips MoM Δ =
+
+// Purpose: MoM change in Sentiment Gap Trips
+// Used by:  Quality diagnostic visuals
+// Returns:  Trip-count delta or BLANK
+VAR _Prior = CALCULATE ( [Sentiment Gap Trips], PREVIOUSMONTH ( 'Dim_Date'[Date] ) )
+RETURN
+    IF ( ISBLANK ( _Prior ), BLANK (), [Sentiment Gap Trips] - _Prior )
+
+
+// ─────────────────────────────────────────────────────
+// 04 · PRICING
+// ─────────────────────────────────────────────────────
+
+Price per km =
+
+// Purpose: Effective price-per-km = Total Sales divided by total distance
+// Used by:  Tactical Card T2, V2 scatter
+// Returns:  Dollar per km
+DIVIDE ( [Total Sales], SUM ( 'fact_trips'[distance_kms] ) )
+
+Price per km MoM Δ =
+
+// Purpose: MoM change in Price per km
+// Used by:  Tactical Card T2 subline
+// Returns:  Dollar delta or BLANK
+VAR _Prior = CALCULATE ( [Price per km], PREVIOUSMONTH ( 'Dim_Date'[Date] ) )
+RETURN
+    IF ( ISBLANK ( _Prior ), BLANK (), [Price per km] - _Prior )
+
+Trip Value Index =
+
+// Purpose: Average revenue per trip — Total Sales divided by trip count
+// Used by:  Tactical V2 (Pricing Audit Scatter) Y-axis
+// Returns:  Dollar per trip
+DIVIDE ( [Total Sales], COUNTROWS ( 'fact_trips' ) )
+
+Trip Value MoM Δ =
+
+// Purpose: MoM change in Trip Value Index
+// Used by:  Tactical contextual labels
+// Returns:  Dollar delta or BLANK
+VAR _Prior = CALCULATE ( [Trip Value Index], PREVIOUSMONTH ( 'Dim_Date'[Date] ) )
+RETURN
+    IF ( ISBLANK ( _Prior ), BLANK (), [Trip Value Index] - _Prior )
+
+
+// ─────────────────────────────────────────────────────
+// 05 · LOYALTY
+// ─────────────────────────────────────────────────────
+
+Repeat Trip Rate % =
+
+// Purpose: Share of trips by repeated passengers (loyalty indicator)
+// Used by:  Tactical Card T3, V4 trend line
+// Returns:  Percentage (0.0 to 1.0)
+DIVIDE (
+    CALCULATE ( COUNTROWS ( 'fact_trips' ), 'fact_trips'[passenger_category] = "repeated" ),
+    COUNTROWS ( 'fact_trips' )
+)
+
+Repeat Trip Rate MoM Δ =
+
+// Purpose: MoM change in Repeat Trip Rate %, in percentage-points
+// Used by:  Tactical Card T3 subline
+// Returns:  Percentage-point delta (multiply by 100 for display)
+VAR _Prior = CALCULATE ( [Repeat Trip Rate %], PREVIOUSMONTH ( 'Dim_Date'[Date] ) )
+RETURN
+    IF ( ISBLANK ( _Prior ), BLANK (), [Repeat Trip Rate %] - _Prior )
+
+
+// ─────────────────────────────────────────────────────
+// 06 · WHALE SEGMENT
+// ─────────────────────────────────────────────────────
+
+Dynamic Exception Rate % =
+
+// Purpose: Share of trips beyond mean + 2σ of distance — for exception monitoring
+// Used by:  Gauge visual, Gauge Color Logic
+// Returns:  Percentage (0.0 to 1.0)
+VAR MeanVal    = AVERAGE ( 'fact_trips'[distance_kms] )
+VAR StdDevVal  = STDEV.P ( 'fact_trips'[distance_kms] )
+VAR UpperBound = MeanVal + ( 2 * StdDevVal )
+VAR ExceptionCount =
+    CALCULATE (
+        COUNT ( 'fact_trips'[distance_kms] ),
+        'fact_trips'[distance_kms] > UpperBound
+    )
+VAR TotalCount = COUNT ( 'fact_trips'[distance_kms] )
+RETURN
+    DIVIDE ( ExceptionCount, TotalCount, 0 )
+
+Dynamic P95 Threshold =
+
+// Purpose: 95th-percentile threshold of distance_kms — defines the "Whale (Long Distance)" segment
+// Used by:  Whale Revenue, Whale Trip %, Histogram Color Logic
+// Returns:  Distance in km
+PERCENTILEX.INC ( ALLSELECTED ( 'fact_trips' ), 'fact_trips'[distance_kms], 0.95 )
+
+Prior Month Whale Revenue =
+
+// Purpose: Whale Revenue from the immediately preceding month
+// Used by:  Whale Momentum helper
+// Returns:  Dollar amount
+CALCULATE ( [Whale Revenue], PREVIOUSMONTH ( 'Dim_Date'[Date] ) )
+
+Whale Contribution % =
+
+// Purpose: Whale revenue as share of Total Sales — the concentration KPI
+// Used by:  Strategic Card 2 hero, Strategic Status Color
+// Returns:  Percentage (0.0 to 1.0)
+DIVIDE ( [Whale Revenue], [Total Sales], 0 )
+
+Whale Momentum =
+
+// Purpose: MoM percentage change in Whale Revenue
+// Used by:  Strategic Card 2 subline
+// Returns:  Percentage or BLANK
+VAR PrevMonthWhale = CALCULATE ( [Whale Revenue], PREVIOUSMONTH ( 'Dim_Date'[Date] ) )
+RETURN
+    IF (
+        ISBLANK ( PrevMonthWhale ) || PrevMonthWhale = 0,
+        BLANK (),
+        DIVIDE ( [Whale Revenue] - PrevMonthWhale, PrevMonthWhale )
+    )
+
+Whale Revenue =
+
+// Purpose: Total Sales restricted to Whale segment (distance_kms above the P95 threshold)
+// Used by:  Strategic Card 2, Strategic V3 (Whale vs Typical stacked)
+// Returns:  Dollar amount
+VAR CurrentThreshold = [Dynamic P95 Threshold]
+RETURN
+    CALCULATE ( [Total Sales], 'fact_trips'[distance_kms] > CurrentThreshold )
+
+Whale Trip % =
+
+// Purpose: Share of trips classified as Whale (distance above P95)
+// Used by:  Strategic Card 2 context
+// Returns:  Percentage (0.0 to 1.0)
+DIVIDE (
+    CALCULATE (
+        COUNTROWS ( 'fact_trips' ),
+        FILTER ( 'fact_trips', 'fact_trips'[distance_kms] > [Dynamic P95 Threshold] )
+    ),
+    COUNTROWS ( 'fact_trips' )
+)
+
+Whale Trip % MoM Δ =
+
+// Purpose: MoM change in Whale Trip %
+// Used by:  Strategic contextual labels
+// Returns:  Percentage delta or BLANK
+VAR _Prior = CALCULATE ( [Whale Trip %], PREVIOUSMONTH ( 'Dim_Date'[Date] ) )
+RETURN
+    IF ( ISBLANK ( _Prior ), BLANK (), [Whale Trip %] - _Prior )
+
+
+// ─────────────────────────────────────────────────────
+// 07 · TACTICAL HELPERS
+// ─────────────────────────────────────────────────────
+
+Cities Active =
+
+// Purpose: Distinct city count with sales_amt > 0 in the current filter context
+// Used by:  Tactical context
+// Returns:  Integer
+CALCULATE (
+    DISTINCTCOUNT ( 'fact_trips'[city_id] ),
+    'fact_trips'[sales_amt] > 0
+)
+
+Cities Active MoM Δ =
+
+// Purpose: MoM change in Cities Active
+// Used by:  Tactical context labels
+// Returns:  Integer delta or BLANK
+VAR _Prior = CALCULATE ( [Cities Active], PREVIOUSMONTH ( 'Dim_Date'[Date] ) )
+RETURN
+    IF ( ISBLANK ( _Prior ), BLANK (), [Cities Active] - _Prior )
+
+Cities Declining 2mo =
+
+// Purpose: Count of cities whose Total Sales declined for 2 consecutive months — early-warning signal
+// Used by:  Tactical Card T5
+// Returns:  City count
+VAR _LastDate = CALCULATE ( MAX ( 'Dim_Date'[Date] ), ALLSELECTED ( 'Dim_Date' ) )
+VAR _Tbl =
+    ADDCOLUMNS (
+        VALUES ( 'fact_trips'[city_name] ),
+        "@Last",
+            VAR _M0 = CALCULATE ( [Total Sales], DATESBETWEEN ( 'Dim_Date'[Date], EOMONTH ( _LastDate, -1 ) + 1, EOMONTH ( _LastDate,  0 ) ) )
+            VAR _M1 = CALCULATE ( [Total Sales], DATESBETWEEN ( 'Dim_Date'[Date], EOMONTH ( _LastDate, -2 ) + 1, EOMONTH ( _LastDate, -1 ) ) )
+            RETURN IF ( NOT ISBLANK ( _M1 ) && _M0 < _M1, 1, 0 ),
+        "@Prior",
+            VAR _M1 = CALCULATE ( [Total Sales], DATESBETWEEN ( 'Dim_Date'[Date], EOMONTH ( _LastDate, -2 ) + 1, EOMONTH ( _LastDate, -1 ) ) )
+            VAR _M2 = CALCULATE ( [Total Sales], DATESBETWEEN ( 'Dim_Date'[Date], EOMONTH ( _LastDate, -3 ) + 1, EOMONTH ( _LastDate, -2 ) ) )
+            RETURN IF ( NOT ISBLANK ( _M2 ) && _M1 < _M2, 1, 0 )
+    )
+RETURN
+    COUNTROWS ( FILTER ( _Tbl, [@Last] = 1 && [@Prior] = 1 ) )
+
+Prior Month Trips =
+
+// Purpose: Trip Count from the immediately preceding month
+// Used by:  Tactical context labels
+// Returns:  Integer
+CALCULATE ( COUNTROWS ( 'fact_trips' ), PREVIOUSMONTH ( 'Dim_Date'[Date] ) )
+
+Trip Count =
+
+// Purpose: Row count of fact_trips (total trips in current filter context)
+// Used by:  Tactical Card T1, Trip Value Index
+// Returns:  Integer
+COUNTROWS ( 'fact_trips' )
+
+Trip Vol MoM % =
+
+// Purpose: MoM percentage change in Trip Count
+// Used by:  Tactical Card T1 subline
+// Returns:  Percentage or BLANK
+VAR CurrentTrips  = [Trip Count]
+VAR PreviousTrips = CALCULATE ( [Trip Count], PREVIOUSMONTH ( 'Dim_Date'[Date] ) )
+RETURN
+    IF (
+        ISBLANK ( PreviousTrips ) || PreviousTrips = 0,
+        BLANK (),
+        DIVIDE ( CurrentTrips - PreviousTrips, PreviousTrips )
+    )
+
+Worst City Name =
+
+// Purpose: Name of the city with the largest negative Sales MoM Δ
+// Used by:  Tactical Card T4 hero
+// Returns:  City name string
+VAR _Tbl = ADDCOLUMNS ( VALUES ( 'fact_trips'[city_name] ), "@D", [Sales MoM Δ] )
+VAR _Min = MINX ( FILTER ( _Tbl, NOT ISBLANK ( [@D] ) ), [@D] )
+RETURN
+    CONCATENATEX ( FILTER ( _Tbl, [@D] = _Min ), 'fact_trips'[city_name], ", " )
+
+Worst City Δ =
+
+// Purpose: Most-negative Sales MoM Δ across cities
+// Used by:  Tactical Card T4 subline
+// Returns:  Dollar delta (negative)
+VAR _Tbl = ADDCOLUMNS ( VALUES ( 'fact_trips'[city_name] ), "@D", [Sales MoM Δ] )
+RETURN
+    MINX ( FILTER ( _Tbl, NOT ISBLANK ( [@D] ) ), [@D] )
+
+
+// ─────────────────────────────────────────────────────
+// 08 · QOQ & CONTEXT
+// ─────────────────────────────────────────────────────
+
+QoQ Context Strip =
+
+// Purpose: Renders the quarter-over-quarter context band above the Strategic visuals
+// Used by:  Strategic page QoQ Context Strip text box
+// Returns:  Text string with QoQ summary
+VAR _Q3 = CALCULATE ( [Total Sales], 'Dim_Date'[Month Name] IN { "Aug", "Sep" },          ALL ( 'Dim_Date' ) )
+VAR _Q4 = CALCULATE ( [Total Sales], 'Dim_Date'[Month Name] IN { "Oct", "Nov", "Dec" }, ALL ( 'Dim_Date' ) )
+VAR _Pct = DIVIDE ( _Q4 - _Q3, _Q3 )
+RETURN
+    "Q3 partial (Aug–Sep): " & FORMAT ( _Q3 / 1000000, "$#,##0.0" ) & "M"
+        & "   ·   Q4 partial (Oct–Dec): " & FORMAT ( _Q4 / 1000000, "$#,##0.0" ) & "M"
+        & "   ·   QoQ: " & FORMAT ( _Pct, "+0.0%;-0.0%;0.0%" )
+        & "   ·   Risk concentrated in Lucknow + Surat (network ex these 2: 5.0%)"
+
+V1 Quality Title =
+
+// Purpose: Dynamic title for Quality V1 — names the top-2 risk cities + states whether network is healthy or hot
+// Used by:  Quality V1 title text box
+// Returns:  Text string
+VAR _LastDate    = CALCULATE ( MAX ( 'Dim_Date'[Date] ), ALLSELECTED ( 'Dim_Date' ) )
+VAR _LatestMonth = DATESBETWEEN ( 'Dim_Date'[Date], EOMONTH ( _LastDate, -1 ) + 1, EOMONTH ( _LastDate, 0 ) )
+VAR _CityRanking =
+    ADDCOLUMNS (
+        ALL ( 'fact_trips'[city_name] ),
+        "@Risk", CALCULATE ( [Risk %], ALLSELECTED ( 'Dim_Date' ) )
+    )
+VAR _Top2Table     = TOPN ( 2, _CityRanking, [@Risk], DESC, 'fact_trips'[city_name], ASC )
+VAR _Top2NamesText = CONCATENATEX ( _Top2Table, 'fact_trips'[city_name], " + ", [@Risk], DESC )
+VAR _OtherCount    = COUNTROWS ( ALL ( 'fact_trips'[city_name] ) ) - 2
+VAR _Top2Latest    = CALCULATE ( [Risk % — Top 2 Risk Cities], _LatestMonth )
+VAR _OtherLatest   = CALCULATE ( [Risk % — Other Cities],      _LatestMonth )
+VAR _Threshold     = 0.10
+RETURN
+    SWITCH (
+        TRUE (),
+        _Top2Latest >  _Threshold && _OtherLatest <= _Threshold,
+            "Risk % — concentrated in " & _Top2NamesText
+                & " · other " & _OtherCount & " cities healthy at " & FORMAT ( _OtherLatest, "0.0%" ),
+        _Top2Latest >  _Threshold && _OtherLatest >  _Threshold,
+            "Risk % — " & _Top2NamesText & " AND other " & _OtherCount
+                & " cities elevated · network at " & FORMAT ( _OtherLatest, "0.0%" ),
+        _Top2Latest <= _Threshold && _OtherLatest <= _Threshold,
+            "Risk % — under control across all cities",
+        "Risk % — review baseline"
+    )
+
+
+// ─────────────────────────────────────────────────────
+// 09 · COLOR RULES
+// ─────────────────────────────────────────────────────
+
+Color: Growth Velocity =
+
+// Purpose: Returns a hex color for Sales MoM % — for conditional formatting on Strategic Card 1
+// Used by:  Card 1 (Revenue Trajectory) hero color
+// Returns:  Hex string (#2563EB good / #9CA3AF watch / #EA580C bad)
+SWITCH (
+    TRUE (),
+    [Sales MoM %] >= 0,     "#2563EB",   -- Blue: growing or flat
+    [Sales MoM %] >= -0.03, "#9CA3AF",   -- Gray: minor decline (<3%)
+    "#EA580C"                            -- Orange: serious decline
+)
+
+Color: Strategic Risk =
+
+// Purpose: Returns a hex color for network-wide Risk %
+// Used by:  Card 3 (Strategic Risk) hero color
+// Returns:  Hex string (#2563EB safe / #9CA3AF watch / #EA580C alert)
+SWITCH (
+    TRUE (),
+    [Risk %] < 0.05, "#2563EB",   -- Blue: under 5% is healthy
+    [Risk %] < 0.10, "#9CA3AF",   -- Gray: 5-10% is watch
+    "#EA580C"                     -- Orange: 10%+ is alert
+)
+
+Gauge Color Logic =
+
+// Purpose: Returns hex color for the Long-distance exception rate gauge
+// Used by:  Quality page exception gauge
+// Returns:  Hex string (#EA580C above target / #2563EB at or below)
+VAR CurrentRate = [Dynamic Exception Rate %]
+VAR TargetRate  = 0.05
+RETURN
+    IF ( CurrentRate > TargetRate, "#EA580C", "#2563EB" )
+
+Histogram Color Logic =
+
+// Purpose: Returns hex color for distance-bin histogram bars — flags whale-distance bins
+// Used by:  Tactical or Quality histogram visual
+// Returns:  Hex string (#EA580C above whale threshold / #2563EB below)
+VAR BinValue   = SELECTEDVALUE ( 'fact_trips'[distance_kms (bins)] )
+VAR MeanVal    = AVERAGE ( 'fact_trips'[distance_kms] )
+VAR StdDevVal  = STDEV.P ( 'fact_trips'[distance_kms] )
+VAR UpperBound = MeanVal + ( 2 * StdDevVal )
+RETURN
+    IF ( BinValue >= UpperBound, "#EA580C", "#2563EB" )
+
+Strategic Status Color =
+
+// Purpose: Returns a hex color for Whale Contribution % — flags portfolio imbalance
+// Used by:  Card 2 (Whale Concentration) hero color
+// Returns:  Hex string (#EA580C if too whale-dependent / #9CA3AF if losing whales / #2563EB if balanced)
+VAR Health = [Whale Contribution %]
+RETURN
+    SWITCH (
+        TRUE (),
+        Health > 0.15, "#EA580C",   -- Orange: over-concentrated (>15% from whales)
+        Health < 0.08, "#9CA3AF",   -- Gray:   diversifying away from whales (<8%)
+        "#2563EB"                   -- Blue:   balanced portfolio
+    )
+
+
+// ─────────────────────────────────────────────────────
+// 10 · SUBLINES
+// ─────────────────────────────────────────────────────
+
+Card 1 Subline =
+
+// Purpose: 3-month trajectory sentence under Card 1 (Revenue Trajectory)
+// Used by:  Strategic Card 1 subline
+// Returns:  Text with ▲/▼/● arrow + plain description
+VAR _Score = [Sales 3-Month Trajectory]
+RETURN
+    SWITCH ( TRUE (),
+        _Score = 3, "▲ improving · 3 of last 3 months up",
+        _Score = 2, "● mixed · 2 of last 3 up",
+        _Score = 1, "▼ weakening · only 1 of last 3 up",
+        _Score = 0, "▼ declining · 0 of last 3 up",
+        "no prior data"
+    )
+
+Card 2 Subline =
+
+// Purpose: Whale momentum status sentence under Card 2 (Whale Concentration)
+// Used by:  Strategic Card 2 subline
+// Returns:  Text with ▲/▼/● arrow + MoM percent
+VAR _Mom = [Whale Momentum]
+VAR _Arrow =
+    SWITCH ( TRUE (),
+        ISBLANK ( _Mom ), "",
+        _Mom < -0.02,     "▼ ",
+        _Mom >  0.02,     "▲ ",
+        "● "
+    )
+VAR _Trend =
+    SWITCH ( TRUE (),
+        ISBLANK ( _Mom ), "no prior month",
+        _Mom < -0.02,     "diversifying",
+        _Mom >  0.02,     "concentrating",
+        "stable"
+    )
+RETURN
+    IF (
+        ISBLANK ( _Mom ),
+        _Arrow & _Trend,
+        _Arrow & _Trend & " · " & FORMAT ( _Mom, "+0.0%;-0.0%;0.0%" ) & " MoM"
+    )
+
+Card 3 Subline =
+
+// Purpose: Revenue-at-risk sentence under Card 3 (Strategic Risk)
+// Used by:  Strategic Card 3 subline
+// Returns:  Text with arrow + dollar at risk + MoM percent
+VAR _Money = [Revenue at Risk]
+VAR _Mom =
+    DIVIDE (
+        [Risk %] - CALCULATE ( [Risk %], PREVIOUSMONTH ( 'Dim_Date'[Date] ) ),
+        CALCULATE ( [Risk %], PREVIOUSMONTH ( 'Dim_Date'[Date] ) )
+    )
+VAR _Arrow =
+    SWITCH ( TRUE (),
+        ISBLANK ( _Mom ), "",
+        _Mom > 0,         "▼ ",   -- risk going UP = bad
+        _Mom < 0,         "▲ ",   -- risk going DOWN = good
+        "● "
+    )
+RETURN
+    _Arrow & FORMAT ( _Money, "$#,##0" ) & " at risk"
+        & IF ( NOT ISBLANK ( _Mom ),
+            " · " & FORMAT ( _Mom, "+0.0%;-0.0%;0.0%" ) & " MoM" )
+
+Card Q1 Subline =
+
+// Purpose: At-Risk Trips MoM sentence (Quality Card 1)
+// Used by:  Quality Card 1 subline
+// Returns:  Text with arrow + trip-count delta
+VAR _D = [At-Risk Trips MoM Δ]
+VAR _Arrow =
+    IF ( ISBLANK ( _D ), "",
+        IF ( _D > 0, "▼ ", IF ( _D < 0, "▲ ", "● " ) ) )
+RETURN
+    IF ( ISBLANK ( _D ), "no prior month",
+        _Arrow & FORMAT ( _D, "+0;-0;0" ) & " trips MoM" )
+
+Card Q2 Subline =
+
+// Purpose: Revenue-at-Risk MoM% sentence (Quality Card 2)
+// Used by:  Quality Card 2 subline
+// Returns:  Text with arrow + percent MoM
+VAR _M = [Revenue at Risk MoM %]
+VAR _Arrow =
+    IF ( ISBLANK ( _M ), "",
+        IF ( _M > 0, "▼ ", IF ( _M < 0, "▲ ", "● " ) ) )
+RETURN
+    IF ( ISBLANK ( _M ), "no prior month",
+        _Arrow & FORMAT ( _M, "+0.0%;-0.0%;0.0%" ) & " MoM" )
+
+Card Q3 Subline =
+
+// Purpose: Inline comparison of avg passenger rating vs avg driver rating
+// Used by:  Quality Card Q3 subline
+// Returns:  Text string
+"P: " & FORMAT ( [Safe Avg Passenger Rating], "0.0" )
+    & "  vs  D: " & FORMAT ( [Safe Avg Driver Rating], "0.0" )
+
+Card Q4 Subline =
+
+// Purpose: Operational message — how many cities need supervisor intervention this period
+// Used by:  Quality Card Q4 subline
+// Returns:  Text string
+VAR _N = [Cities in Red Zone]
+RETURN
+    SWITCH ( TRUE (),
+        _N >= 4, "▼ high alert · " & _N & " cities to intervene",
+        _N >= 2, "● watch list · " & _N & " cities to monitor",
+        _N >= 1, "● " & _N & " city flagged for intervention",
+        "▲ all cities below 25% risk"
+    )
+
+Card Q5 Subline =
+
+// Purpose: Risk % 3-month direction sentence (Quality Card 5)
+// Used by:  Quality Card 5 subline
+// Returns:  Text with arrow + direction summary
+VAR _Score = [Risk % 3-Month Direction]
+RETURN
+    SWITCH ( TRUE (),
+        _Score = 3, "▲ improving · 3 of last 3 down",
+        _Score = 2, "▲ improving · 2 of last 3 down",
+        _Score = 1, "▼ worsening · only 1 of last 3 down",
+        _Score = 0, "▼ worsening · 0 of last 3 down",
+        "no prior data"
+    )
+
+Card T1 Subline =
+
+// Purpose: Trip volume MoM% sentence (Tactical Card 1)
+// Used by:  Tactical Card 1 subline
+// Returns:  Text with arrow + percent MoM
+VAR _M = [Trip Vol MoM %]
+VAR _Arrow =
+    IF ( ISBLANK ( _M ), "",
+        IF ( _M > 0, "▲ ", IF ( _M < 0, "▼ ", "● " ) ) )
+RETURN
+    IF ( ISBLANK ( _M ), "no prior month",
+        _Arrow & FORMAT ( _M, "+0.0%;-0.0%;0.0%" ) & " MoM" )
+
+Card T2 Subline =
+
+// Purpose: Price per km MoM delta sentence (Tactical Card 2)
+// Used by:  Tactical Card 2 subline
+// Returns:  Text with arrow + dollar delta
+VAR _D = [Price per km MoM Δ]
+VAR _Arrow =
+    IF ( ISBLANK ( _D ), "",
+        IF ( _D > 0, "▲ ", IF ( _D < 0, "▼ ", "● " ) ) )
+RETURN
+    IF ( ISBLANK ( _D ), "no prior month",
+        _Arrow & FORMAT ( _D, "+$0.00;-$0.00;$0.00" ) & "/km MoM" )
+
+Card T3 Subline =
+
+// Purpose: Repeat Trip Rate MoM delta in percentage points (Tactical Card 3)
+// Used by:  Tactical Card 3 subline
+// Returns:  Text with arrow + pp delta
+VAR _D = [Repeat Trip Rate MoM Δ]
+VAR _Arrow =
+    IF ( ISBLANK ( _D ), "",
+        IF ( _D > 0, "▲ ", IF ( _D < 0, "▼ ", "● " ) ) )
+RETURN
+    IF ( ISBLANK ( _D ), "no prior month",
+        _Arrow & FORMAT ( _D * 100, "+0.0;-0.0;0.0" ) & " pp MoM" )
+
+Card T4 Subline =
+
+// Purpose: Worst-city loss vs prior (Tactical Card 4)
+// Used by:  Tactical Card 4 subline
+// Returns:  Text with arrow + dollar delta in millions
+VAR _D = [Worst City Δ]
+RETURN
+    "▼ vs prior: " & FORMAT ( _D / 1000000, "$#,##0.00;-$#,##0.00" ) & "M"
+
+Card T5 Subline =
+
+// Purpose: Lists cities falling 2 consecutive months, sorted by loss magnitude
+// Used by:  Tactical Card T5 subline
+// Returns:  Text string
+VAR _LastDate = CALCULATE ( MAX ( 'Dim_Date'[Date] ), ALLSELECTED ( 'Dim_Date' ) )
+VAR _Decliners =
+    ADDCOLUMNS (
+        FILTER (
+            VALUES ( 'fact_trips'[city_name] ),
+            VAR _M0 = CALCULATE ( [Total Sales], DATESBETWEEN ( 'Dim_Date'[Date], EOMONTH ( _LastDate, -1 ) + 1, EOMONTH ( _LastDate,  0 ) ) )
+            VAR _M1 = CALCULATE ( [Total Sales], DATESBETWEEN ( 'Dim_Date'[Date], EOMONTH ( _LastDate, -2 ) + 1, EOMONTH ( _LastDate, -1 ) ) )
+            VAR _M2 = CALCULATE ( [Total Sales], DATESBETWEEN ( 'Dim_Date'[Date], EOMONTH ( _LastDate, -3 ) + 1, EOMONTH ( _LastDate, -2 ) ) )
+            RETURN _M0 < _M1 && _M1 < _M2
+        ),
+        "@Loss",
+            VAR _Curr    = CALCULATE ( [Total Sales], DATESBETWEEN ( 'Dim_Date'[Date], EOMONTH ( _LastDate, -1 ) + 1, EOMONTH ( _LastDate,  0 ) ) )
+            VAR _TwoBack = CALCULATE ( [Total Sales], DATESBETWEEN ( 'Dim_Date'[Date], EOMONTH ( _LastDate, -3 ) + 1, EOMONTH ( _LastDate, -2 ) ) )
+            RETURN _TwoBack - _Curr
+    )
+VAR _N     = COUNTROWS ( _Decliners )
+VAR _Names = CONCATENATEX ( _Decliners, 'fact_trips'[city_name], ", ", [@Loss], DESC )
+RETURN
+    SWITCH ( TRUE (),
+        ISBLANK ( _N ) || _N = 0, "▲ all cities stable",
+        _N = 1,                   "▼ " & _Names,
+        _N = 2,                   "▼ " & _Names,
+        "▼ " & _N & " cities falling 2mo"
+    )
+
+
+// ─────────────────────────────────────────────────────
+// 11 · SYSTEM
+// ─────────────────────────────────────────────────────
+
+Last Refresh Stamp =
+
+// Purpose: Renders the last data refresh timestamp for the footer
+// Used by:  Footer text box on all 4 pages
+// Returns:  Text string
+"↻ " & FORMAT ( MAX ( '_Meta'[LastRefresh] ), "DD MMM, HH:mm" )
+
+Target Value for Long distance =
+
+// Purpose: Static target value for the long-distance exception gauge (5%)
+// Used by:  Gauge target line
+// Returns:  Decimal constant
+0.05
+

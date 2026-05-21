@@ -1,0 +1,36 @@
+# ─── Power BI ──────────────────────────────────────────────
+*.pbix.bak
+~$*.pbix
+*.pbi-cache
+*.cache.pbi
+*.tmp
+
+# ─── VS Code ───────────────────────────────────────────────
+.vscode/
+*.code-workspace
+
+# ─── Windows ───────────────────────────────────────────────
+Thumbs.db
+desktop.ini
+$RECYCLE.BIN/
+ehthumbs.db
+
+# ─── macOS ─────────────────────────────────────────────────
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# ─── Secrets & credentials (never commit) ──────────────────
+*.env
+.env*
+/secrets/
+credentials.json
+*.pem
+*.key
+
+# ─── Python (just in case) ─────────────────────────────────
+__pycache__/
+*.py[cod]
+.ipynb_checkpoints/
+.venv/
+venv/
